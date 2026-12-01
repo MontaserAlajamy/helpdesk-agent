@@ -45,6 +45,13 @@ DEMO_MAX_MESSAGE = 500
 SESSION_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
+class TicketNote(BaseModel):
+    """Text appended to a ticket by another channel (the phone line adds the call transcript)."""
+
+    text: str = Field(min_length=1, max_length=8000)
+    channel: Literal["phone", "chat"] = "phone"
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     down: list[str] = Field(default_factory=list, max_length=10,
@@ -270,6 +277,19 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None,
         if t is None or (owner is not None and t.owner != owner):
             raise HTTPException(404, "ticket not found")
         return t
+
+    @app.post("/v1/tickets/{ticket_id}/notes", response_model=TicketOut)
+    async def add_ticket_note(ticket_id: int, body: TicketNote, request: Request, owner: Owner) -> Ticket:
+        """Append a note (e.g. the phone-call transcript) to a ticket so the engineer sees the whole conversation."""
+        async with request.app.state.sessions() as s:
+            t = await s.get(Ticket, ticket_id)
+            if t is None or (owner is not None and t.owner != owner):
+                raise HTTPException(404, "ticket not found")
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+            t.description = f"{t.description}\n\n--- {body.channel} note, {stamp} ---\n{body.text}"[:20000]
+            await s.commit()
+            await s.refresh(t)
+            return t
 
     @app.get("/v1/actions", response_model=list[ActionOut])
     async def list_actions(request: Request, owner: Owner, status: str = "pending") -> list[PendingAction]:
